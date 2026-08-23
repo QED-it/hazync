@@ -5,6 +5,10 @@ edition = "2021"
 
 [build-dependencies]
 risc0-build = { version = "=3.0.5", features = ["unstable"] }
+# Only for the HAZYNC_GUEST_ELF path (see build.rs): recomputes the image id from a guest ELF built
+# elsewhere, so the id and the bytes can never disagree. Already in the tree as a risc0-zkvm
+# dependency at the same pinned version, so this adds nothing to the build.
+risc0-binfmt = { version = "=3.0.5" }
 
 [package.metadata.risc0]
 methods = ["guest"]

@@ -20,6 +20,16 @@ third-party components under their own licences. This file records them.
   risc0-derived build scaffolding. Copyright (c) RISC Zero, Inc.
 - **RustCrypto `sha2`** — MIT/Apache-2.0, pinned to an immutable commit, routed through the risc0
   SHA-256 accelerator (byte-identical output).
+- **risc0-metal-hybrid** — Apache-2.0.
+  [AnubisQuantumCipher/risc0-metal-hybrid](https://github.com/AnubisQuantumCipher/risc0-metal-hybrid)
+  v0.3.0 (commit `d87785a`). Its patch to `risc0-circuit-rv32im` — which adds the Apple Silicon Metal
+  hybrid proving lane — is carried here as
+  [`patches/0003`](patches/0003-risc0-circuit-rv32im-4.0.5-metal-hybrid.patch), rebased from that
+  project's pinned rv32im 4.0.4 / risc0-zkp 3.0.4 onto our 4.0.5 / 3.0.5. It is applied only on
+  Apple Silicon, to a crate fetched on demand by `scripts/vendor-metal-rv32im.sh`; the patched code
+  is `cfg`-gated to `macos+aarch64`, so Linux CPU and CUDA builds compile the unmodified upstream
+  crate. **Host-side proving backend only — it is not compiled into the guest and does not affect
+  `METHOD_ID` or what is proven.** See [`docs/MACOS.md`](docs/MACOS.md).
 
 ## Our own code
 

@@ -44,10 +44,66 @@ fn path_includes(main_rs: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Embed a guest ELF that was built somewhere else, instead of building one here.
+///
+/// This exists for exactly one reason: **a Mac cannot build the canonical guest.** The image id
+/// absorbs absolute build paths ($HOME/.cargo, $HAZYNC_BASE) — that is why `reproduce/Dockerfile`
+/// fixes every one of them at HOME=/root — so a native macOS build produces a different, perfectly
+/// valid, and completely useless id: useless because a proof only verifies against the guest it was
+/// made with, and the party is verifying against `b62d2a60`.
+///
+/// So on macOS the guest is built in the reproducible container (which is Linux, and which the Mac
+/// runs under Docker) and the *native* host embeds those exact bytes.
+/// `scripts/macos-canonical-guest.sh` does the extraction; this reads the result.
+///
+/// The id is recomputed here from the ELF rather than passed in alongside it. Passing it in would
+/// make "the id" and "the bytes" two independent inputs that could disagree, and the failure mode of
+/// that disagreement is a host that prints the right id and proves the wrong guest.
+///
+/// Emits the same three constants `risc0_build::embed_methods()` does, so `methods/src/lib.rs` and
+/// every consumer are unchanged.
+fn embed_prebuilt_guest(elf_path: &str) {
+    let elf = Path::new(elf_path);
+    let elf = if elf.is_absolute() {
+        elf.to_path_buf()
+    } else {
+        // Relative to the invoking directory, not to methods/ — a build script's cwd is its own
+        // package dir, which is never what someone typing a relative path means.
+        std::env::current_dir().unwrap().join(elf)
+    };
+
+    println!("cargo:rerun-if-changed={}", elf.display());
+
+    let bytes = std::fs::read(&elf)
+        .unwrap_or_else(|e| panic!("HAZYNC_GUEST_ELF={}: {e}", elf.display()));
+    let image_id = risc0_binfmt::compute_image_id(&bytes)
+        .unwrap_or_else(|e| panic!("HAZYNC_GUEST_ELF={} is not a valid guest ELF: {e}", elf.display()));
+
+    let out_dir = std::env::var("OUT_DIR").unwrap();
+    let generated = format!(
+        "pub const METHOD_ELF: &[u8] = include_bytes!({:?});\n\
+         pub const METHOD_PATH: &str = {:?};\n\
+         pub const METHOD_ID: [u32; 8] = {:?};\n",
+        elf,
+        elf.to_string_lossy(),
+        image_id.as_words(),
+    );
+    std::fs::write(Path::new(&out_dir).join("methods.rs"), generated).unwrap();
+
+    // Loud, because silently embedding someone else's guest is the one outcome nobody wants to
+    // discover later. cargo shows warnings from build scripts by default.
+    println!(
+        "cargo:warning=methods: embedding PREBUILT guest from {} (image id {}) — the guest was NOT built here",
+        elf.display(),
+        image_id
+    );
+}
+
 fn main() {
     // Restores the default this script's own emissions would otherwise switch off.
     println!("cargo:rerun-if-changed=guest");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=HAZYNC_GUEST_ELF");
 
     let main_rs = Path::new("guest/src/main.rs");
     for inc in path_includes(main_rs) {
@@ -56,5 +112,12 @@ fn main() {
         println!("cargo:rerun-if-changed={}", inc.display());
     }
 
-    risc0_build::embed_methods();
+    // Opt-in only. Unset — which is every Linux CPU build, every CUDA build, and the reproducible
+    // container itself — behaves exactly as before.
+    match std::env::var("HAZYNC_GUEST_ELF") {
+        Ok(p) if !p.is_empty() => embed_prebuilt_guest(&p),
+        _ => {
+            risc0_build::embed_methods();
+        }
+    }
 }

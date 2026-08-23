@@ -15,6 +15,14 @@ GPU=1 REPO_DIR=$PWD ./provision-vps.sh
 cd prover && cargo build --release --features cuda
 ```
 
+**On an Apple Silicon Mac** the route is different enough to have its own page —
+[`docs/MACOS.md`](MACOS.md). Two things bite: a native build produces a **non-canonical guest id**
+(the id absorbs absolute build paths, so the guest must come from the reproducible container and be
+embedded via `HAZYNC_GUEST_ELF`), and stock risc0 3.0.5 proves entirely on the CPU on every Mac. A
+Metal hybrid lane (`patches/0003`) moves the generic STARK work to the GPU but leaves the recursion
+circuit — lift/join/fold — on the CPU, so the end-to-end gain on this project's succinct proving path
+is smaller than upstream's headline and is measured by `prover/macos-validate.sh`, not assumed.
+
 ## Fast validation (no proving, no GPU)
 
 Execute mode runs the full consensus path (real `VerifyScript` + `CheckTransaction` + no-inflation +

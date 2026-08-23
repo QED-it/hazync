@@ -15,7 +15,15 @@ You prove one block of Bitcoin's history on your own machine, sign it, and submi
 | Verify a proof someone else made | Any Linux x86-64 box, no GPU, a couple of GB of RAM — download the CPU binary, done |
 | Prove early or small blocks | An NVIDIA GPU + its driver (or the CPU binary, slower) |
 | Prove big modern blocks (thousands of inputs) | 64 GB+ RAM and a serious GPU |
+| Prove on an **Apple Silicon Mac** | Possible, and slower than a GPU box. Needs full Xcode + Docker, a from-source build, and RAM — see [`docs/MACOS.md`](docs/MACOS.md). No prebuilt Mac binary yet |
 | Run your own party (coordinator + archive bridge) | An always-on box with a full `bitcoind` — ~8-core, 32 GB, 1 TB+ NVMe |
+
+**On a Mac**, two things are different and both matter. A native build produces a **non-canonical
+guest id**, which makes its proofs unusable by the party — the canonical guest has to be built in the
+reproducible container and embedded. And proving is CPU-only in stock risc0; a Metal hybrid lane
+(`patches/0003`) puts the generic STARK work on the GPU, but not the recursion/fold work. Both are
+covered in [`docs/MACOS.md`](docs/MACOS.md). Unified memory also means the GPU's working set comes out
+of system RAM, so RAM is the binding constraint rather than core count.
 
 **Proving memory.** A proving *segment* is the unit that has to fit in memory, and its size is
 `HAZYNC_SEG_PO2` — each step up doubles the working set. The binary picks a sensible default (21 on the

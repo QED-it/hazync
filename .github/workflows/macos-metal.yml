@@ -1,0 +1,104 @@
+name: macos-metal
+
+# Guards the Apple Silicon Metal proving lane (patches/0003, docs/MACOS.md).
+#
+# WHAT HOSTED CI CAN AND CANNOT DO HERE. GitHub's macOS runners are Apple Silicon and carry full
+# Xcode, so they can compile the Metal kernels and the patched crate. What they do NOT reliably have
+# is a Tier-2 Metal GPU the hybrid lane will accept, so the lane's runtime probe falls back to CPU.
+#
+# That is not a gap to apologise for — the fallback IS the thing most worth testing automatically. A
+# lane that panics instead of falling back would break every Mac without a suitable GPU, and it is
+# exactly the kind of regression a human would only notice on the one machine that has one. The real
+# Metal lane needs a self-hosted Apple Silicon box; upstream risc0-metal-hybrid draws the same line.
+#
+# The other half of this workflow costs nothing and catches the likelier mistake: asserting that the
+# vendoring machinery is honest on Linux, and that patches/0003 is inert everywhere but macOS.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  patch-integrity:
+    # Cheap, and it is the check that actually protects the tree: patches/0003 was rebased from
+    # someone else's exactly-pinned patch onto versions they did not audit. The vendor script
+    # re-derives that rebase's two safety facts from crates.io rather than trusting a comment, so
+    # running it IS the audit. No macOS required.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vendor + verify (re-derives both "the rebase is inert" facts)
+        run: ./scripts/vendor-metal-rv32im.sh
+      - name: Patched tree is present and patched
+        run: ./scripts/vendor-metal-rv32im.sh --check
+      - name: The Metal HAL is cfg-gated to Apple Silicon
+        # If this module ever stops being target-gated, a Linux CPU or CUDA build would start
+        # compiling Metal code — which is the one way this PR could hurt the boxes producing the
+        # board's proofs today.
+        run: |
+          set -euo pipefail
+          mod=prover/vendor/risc0-circuit-rv32im/src/prove/hal/mod.rs
+          grep -q 'target_os = "macos"' "$mod" \
+            || { echo "FAIL: prove/hal/mod.rs does not gate the metal module on macOS"; exit 1; }
+          echo "ok: metal module is gated on macos"
+      - name: Revert leaves no trace
+        run: |
+          set -euo pipefail
+          ./scripts/vendor-metal-rv32im.sh --revert
+          test ! -d prover/vendor && test ! -d prover/.cargo
+          git diff --exit-code
+          echo "ok: --revert restored a clean tree"
+
+  linux-unaffected:
+    # The load-bearing claim of this PR for everyone who is NOT on a Mac: nothing changed. The host
+    # crate is edited (guest-elf, the composite measurement knob) and methods/build.rs gained a
+    # branch, so "it still builds and the id is untouched" is worth asserting rather than assuming.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo check (no vendor tree, no cargo override)
+        run: |
+          set -euo pipefail
+          test ! -d prover/.cargo   # the override must not be committed
+          cd prover && cargo check --workspace --all-targets
+
+  macos-build:
+    # Apple Silicon runners (macos-14+ are arm64). Compiles the real thing; proves on whichever lane
+    # the runtime probe picks, which on a hosted runner is expected to be the CPU fallback.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Metal toolchain present
+        run: xcrun --sdk macosx --find metal
+      - name: Vendor the Metal lane
+        run: ./scripts/vendor-metal-rv32im.sh
+      - name: Build the host
+        # No HAZYNC_GUEST_ELF here: this job proves the tree COMPILES on Apple Silicon. It cannot
+        # produce the canonical guest (that needs the reproducible container) and must not pretend
+        # to — the id assertion belongs to macos-validate.sh on a real contributor machine.
+        run: cd prover && cargo build --release
+      - name: Consensus correctness (execute mode)
+        run: |
+          cd prover
+          ./target/release/host regress
+          ./target/release/host adversarial
+      - name: GPU-probe fallback must not panic
+        # The regression this job exists for. A hosted runner has no Tier-2 Metal GPU, so the lane
+        # must decline and hand back to CPU. A panic here means every GPU-less Mac is broken.
+        run: |
+          set -euo pipefail
+          cd prover
+          HAZYNC_BLOCK=block_130000.json ./target/release/host check-full
+          echo "ok: no panic on a host without an acceptable Metal GPU"
+      - name: Forced CPU lane still works
+        run: |
+          cd prover
+          R0_DISABLE_METAL=1 HAZYNC_BLOCK=block_130000.json ./target/release/host check-full

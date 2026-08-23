@@ -1186,13 +1186,32 @@ fn prove_range_cmd(n: u32) {
     b.write(&ctx.recent).unwrap();
     b.write(&w).unwrap();
     b.write(&METHOD_ID).unwrap();
+    // MEASUREMENT MODE (HAZYNC_PROVE_COMPOSITE=1) — see prover/macos-validate.sh.
+    //
+    // hazync proves with succinct() everywhere: that is the rv32im segment work PLUS a lift per
+    // segment and a join per merge, both on the recursion circuit. The Metal hybrid lane
+    // (patches/0003) accelerates ONLY the rv32im part, so what it is worth here is bounded by that
+    // split — and the split has never been measured. risc0 3.0.5 has no tracing spans on lift/join
+    // (its `scope!` is NVTX/puffin, not tracing), so the honest way to get it is by difference:
+    // composite opts do the segment work and none of the recursion work.
+    //
+    // This deliberately refuses to write the range file. A composite receipt proves the same claim
+    // and verifies fine, but it is not what fold-range consumes; one sitting at range_<n>.bin would
+    // surface much later as a baffling fold failure.
+    let composite = std::env::var("HAZYNC_PROVE_COMPOSITE").is_ok_and(|v| v == "1");
+    let opts = if composite { ProverOpts::composite() } else { ProverOpts::succinct() };
     let t = Instant::now();
     let receipt = default_prover()
-        .prove_with_opts(b.build().unwrap(), METHOD_ELF, &ProverOpts::succinct()).expect("prove range").receipt;
+        .prove_with_opts(b.build().unwrap(), METHOD_ELF, &opts).expect("prove range").receipt;
     receipt.verify(METHOD_ID).expect("range verify");
+    let secs = t.elapsed().as_secs_f64();
+    if composite {
+        println!("proved range [{n}..{n}] in {secs:.1}s (COMPOSITE — measurement only, no file written)");
+        return;
+    }
     let out = std::env::var("HAZYNC_OUT").unwrap_or_else(|_| format!("range_{n}.bin"));
     std::fs::write(&out, bincode::serialize(&receipt).unwrap()).unwrap();
-    println!("proved range [{n}..{n}] in {:.1}s -> {out}", t.elapsed().as_secs_f64());
+    println!("proved range [{n}..{n}] in {secs:.1}s -> {out}");
 }
 
 // `fold-range <left.bin> <right.bin> <out.bin>`: verify both adjacent range proofs, fold into one.
@@ -3179,6 +3198,21 @@ fn main() {
         // Print THIS host's guest image id so a contributor can check it matches a proof's guest.
         println!("METHOD_ID {}", method_id_hex());
         println!("  u32x8   {:?}", METHOD_ID);
+        return;
+    }
+    if let Some(p) = args.iter().position(|a| a == "guest-elf") {
+        // Write out the guest ELF this binary embeds.
+        //
+        // For the macOS path: a Mac cannot build the canonical guest (the id absorbs absolute build
+        // paths — see reproduce/Dockerfile), so the guest is built in the reproducible container and
+        // the native aarch64 host embeds the bytes this command emits. Dumping METHOD_ELF rather
+        // than copying a file out of target/ means the bytes are BY CONSTRUCTION the ones this
+        // binary was verified to carry — there is no path by which the extracted ELF and the id
+        // printed by `method-id` can describe different guests.
+        let out = args.get(p + 1).expect("guest-elf <out.elf>");
+        std::fs::write(out, METHOD_ELF).expect("write guest elf");
+        println!("wrote {} ({} bytes)", out, METHOD_ELF.len());
+        println!("METHOD_ID {}", method_id_hex());
         return;
     }
     if args.iter().any(|a| a == "seg-po2") {
