@@ -55,6 +55,89 @@ rust is installed, it shadows rustup in PATH and ignores `rust-toolchain.toml`; 
 
 ---
 
+## Prove blocks on the live board
+
+Building a prover and joining the party are different things.
+[`CONTRIBUTING.md`](../CONTRIBUTING.md) Steps 1–3 assume a prebuilt Linux binary, which does not
+exist for macOS. Once the quick start above passes:
+
+```bash
+./scripts/macos-join-party.sh yourname
+source ~/.hazync-env
+./coordinator/hazync run          # claim a block, prove it, sign it, submit it
+```
+
+`macos-join-party.sh` covers the rest of Steps 1–3: it re-checks that your `METHOD_ID` is canonical
+(a mismatch means **every** submission is rejected, so it refuses to continue), reports which lane
+you are on, installs the `cryptography` signing library the portable way, writes `~/.hazync-env`,
+sets your identity, and runs `hazync selftest`.
+
+**The contributor CLI needs no Mac-specific changes.** `coordinator/hazync` is portable Python and
+`coordinator/run-workers.sh` is portable bash; its GPU lock uses `fcntl.flock`, which works here and
+is the right behaviour for a single Metal GPU. The only thing that does not transfer is host
+discovery — the CLI looks for the release asset names (`hazync-host-x86_64-linux-gnu…`), so a
+from-source Mac build at `prover/target/release/host` must be named explicitly. `~/.hazync-env` sets
+`HAZYNC_HOST` for you.
+
+`selftest` is a real pre-flight, not a static check: it compares your guest id against the
+coordinator's, verifies a live board proof, and **proves block 1 end to end**. Expect a few minutes.
+
+### Back up `~/.hazync` immediately
+
+It holds your ed25519 signing key. Lose it and the blocks you proved stay under a name you can no
+longer sign for. This has already happened once on the public board — 29,669 blocks sit under a
+dead identity. If you rebuild the machine, `hazync rotate /path/to/old/key.hex` merges the totals.
+
+### Keeping it going
+
+`run` proves one block and exits. To keep working:
+
+```bash
+source ~/.hazync-env
+caffeinate -is ./coordinator/run-workers.sh 2
+```
+
+**`caffeinate` is not optional on a laptop.** A sleeping Mac does not pause a prove, it starves it.
+Measured on this project: the same Metal prove took **613 s awake and 4190 s asleep** — a 6.8x
+stretch. The CLI kills a prove at `HAZYNC_PROVE_TIMEOUT` (5400 s by default), so idle sleep turns a
+perfectly good block into a reported failure that reads like a prover bug. `~/.hazync-env` raises
+that ceiling to 10800 s because a Mac is genuinely slower than the GPU boxes the default was chosen
+for — but raising a timeout is not a substitute for staying awake. `pmset -g log` shows sleep events
+if you need to confirm a suspicious run.
+
+**Two workers, not more.** The GPU lock serialises GPU work per box, so extra workers only overlap
+*host-side* work with GPU work. That overlap is worth something — the H100 run in
+[`docs/ACCELERATION.md`](ACCELERATION.md) measured 25% GPU-idle waiting on the host — but a third
+worker on one Metal GPU just queues.
+
+### Which blocks to take
+
+`run` with no argument takes the coordinator's suggestion, which is the earliest unproven block.
+That is the right default and it is where a Mac is most useful: early blocks are small.
+
+Be realistic about the ceiling. The measurements above are block 170, a 2.3M-cycle toy block, at
+5.85 GiB peak. Big modern blocks carry thousands of inputs, and `CONTRIBUTING.md` puts them at
+64 GB+ with a serious GPU. A 32 GB Mac will not prove those. Nothing breaks if you try — the CLI
+walks `HAZYNC_SEG_PO2` down on failure — but you will spend hours to fail.
+
+### Folding is the better use of a Mac
+
+```bash
+source ~/.hazync-env
+caffeinate -is ./coordinator/hazync fold
+```
+
+A fold measured **157.8 s at 5.01 GiB** on the M4 — cheap, bounded, and independent of how big the
+underlying blocks were, because it consumes receipts rather than witnesses. It needs no witness
+download. Folding is what turns a pile of proven blocks into the single genesis-anchored receipt the
+board serves, and it is usually the scarcer contribution.
+
+The irony is worth naming: folding is pure recursion-circuit work, which is exactly the part
+`patches/0003` does **not** accelerate. So a Mac is relatively good at the job the Metal lane does
+nothing for. That is an argument for Phase 2, not against folding.
+
+---
+
 ## Problem 1: the guest image id
 
 A proof only verifies against the guest it was made with. The image id absorbs **absolute build

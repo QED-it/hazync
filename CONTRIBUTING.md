@@ -34,6 +34,12 @@ even block 170, a 2.3M-cycle toy block, peaks around 8.7 GB at po2 21.
 
 ## Step 1: get the prover (no build needed)
 
+> **On an Apple Silicon Mac?** There is no prebuilt Mac prover, so Steps 1–3 below do not apply as
+> written. Build once by following [`docs/MACOS.md`](docs/MACOS.md), then run
+> `./scripts/macos-join-party.sh <yourname>` — it does the rest of Steps 1–3 (signing library,
+> identity, environment, pre-flight) and tells you when you are ready to `hazync run`. The
+> contributor CLI itself is portable Python and needs nothing Mac-specific.
+
 Download the prebuilt prover — it's the **canonical guest**, so the coordinator accepts your proofs. Needs an NVIDIA GPU and its driver; no CUDA toolkit.
 
 ```
