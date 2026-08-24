@@ -2046,6 +2046,7 @@ dependencies = [
  "hazync-coinbase-smt",
  "hazync-utreexo",
  "methods",
+ "risc0-circuit-rv32im",
  "risc0-zkvm",
  "serde",
  "serde_json",

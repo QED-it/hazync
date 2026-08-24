@@ -28,16 +28,18 @@ should have.
 | SHA256 → risc0 accelerator (`patches/0002`) | SHA down to 3.4% of cycles | Yes (spent) | **~3.4%** — Core's SHA256 transform |
 | Cost-based chunk packing (#134) | straggler 1.22x → 1.10x | **No** — host packer | **None** |
 | Anyone-can-spend priced at zero (#138) | straggler 1.10x → **1.02x** | **No** — host packer | **None** |
-| Apple Silicon Metal hybrid lane (`patches/0003`) | **unmeasured on this path** — see below | **No** — host proving backend | **None** — receipts identical |
+| Apple Silicon Metal hybrid lane (`patches/0003`) | **1.42x** end-to-end on succinct `prove-range` (Apple M4) | **No** — host proving backend | **None** — receipts identical |
 
-The Metal row is deliberately blank on gain, and that is the point of putting it in this table rather
-than a footnote. Upstream ([risc0-metal-hybrid](https://github.com/AnubisQuantumCipher/risc0-metal-hybrid)
-v0.3.0) measured 1.64–1.75x across seven workloads on an M4 Max — but with `ProverOpts::default()`,
-i.e. **composite proofs with no lift or join at all**. hazync proves with `succinct()` everywhere, and
-the patch accelerates the rv32im circuit only; the recursion circuit is explicitly out of its scope. So
-Amdahl applies against an rv32im share that nobody has measured, and the honest entry is a blank until
-`prover/macos-validate.sh` fills it in. See [`docs/MACOS.md`](MACOS.md). This is a *host backend*, so
-unlike most rows above it spends none of the fidelity claim.
+The Metal row's 1.42x is `prover/macos-validate.sh`'s measured A/B on an Apple M4 (base, 32 GB) —
+CPU lane 1075.3 s vs Metal lane 756.6 s, evidence in
+`prover/evidence/macos_Apple-M4_20260824T102523Z.txt`. It is deliberately NOT upstream's headline:
+([risc0-metal-hybrid](https://github.com/AnubisQuantumCipher/risc0-metal-hybrid) v0.3.0) measured
+1.64–1.75x on an M4 Max — but with `ProverOpts::default()`, i.e. **composite proofs with no lift or
+join at all**. hazync proves with `succinct()` everywhere, and the patch accelerates the rv32im
+circuit only; the recursion circuit is explicitly out of its scope. The measured rv32im share is
+*f* = 0.759, whose Amdahl ceiling at upstream's 1.72x is 1.47x — so 1.42x realized means the lane
+delivers essentially all of what the recursion share leaves it. See [`docs/MACOS.md`](MACOS.md).
+This is a *host backend*, so unlike most rows above it spends none of the fidelity claim.
 
 The SHA256 row is the precedent every later precompile argument rests on, and it is worth naming as such:
 a precompile is *constrained, not trusted* — the circuit proves it computed correctly. That argument was

@@ -15,7 +15,7 @@ You prove one block of Bitcoin's history on your own machine, sign it, and submi
 | Verify a proof someone else made | Any Linux x86-64 box, no GPU, a couple of GB of RAM — download the CPU binary, done |
 | Prove early or small blocks | An NVIDIA GPU + its driver (or the CPU binary, slower) |
 | Prove big modern blocks (thousands of inputs) | 64 GB+ RAM and a serious GPU |
-| Prove on an **Apple Silicon Mac** | Possible, and slower than a GPU box. Needs full Xcode + Docker, a from-source build, and RAM — see [`docs/MACOS.md`](docs/MACOS.md). No prebuilt Mac binary yet |
+| Prove on an **Apple Silicon Mac** | Possible, and slower than a GPU box. Needs full Xcode + Docker, a from-source build, and **16 GB RAM minimum** (measured on an M4/32 GB, early blocks: Metal lane peaks ~6 GiB, the SNARK wrap 6.2 GiB, and the CPU fallback lane 9.2 GiB — big modern blocks need more) — see [`docs/MACOS.md`](docs/MACOS.md). No prebuilt Mac binary yet |
 | Run your own party (coordinator + archive bridge) | An always-on box with a full `bitcoind` — ~8-core, 32 GB, 1 TB+ NVMe |
 
 **On a Mac**, two things are different and both matter. A native build produces a **non-canonical

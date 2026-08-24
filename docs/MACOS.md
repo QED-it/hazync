@@ -8,19 +8,26 @@ other. One is the **guest image id** — a native build produces a non-canonical
 are worthless to the party. The other is **speed** — stock risc0 3.0.5 proves entirely on the CPU on
 every Mac. This page fixes the first and improves the second.
 
-> **Status: not yet measured.** Every performance number below is carried from
-> [risc0-metal-hybrid](https://github.com/AnubisQuantumCipher/risc0-metal-hybrid)'s published M4 Max
-> results, which were measured on a **different proving path** than hazync uses (see
-> [What this is worth here](#what-this-is-worth-here)). Run `prover/macos-validate.sh` and quote its
-> output, not theirs.
+> **Status: measured** (2026-08-24, Apple M4 base, 10 cores, 32 GB —
+> `prover/evidence/macos_Apple-M4_20260824T102523Z.txt`). On hazync's succinct `prove-range` path
+> the Metal hybrid lane is worth **1.42x end-to-end** (CPU lane 1075.3 s → Metal lane 756.6 s),
+> against a measured rv32im share *f* = **0.759** whose Amdahl ceiling at upstream's 1.72x is
+> 1.47x — the measurement and the model agree. Upstream's
+> [risc0-metal-hybrid](https://github.com/AnubisQuantumCipher/risc0-metal-hybrid) 1.64–1.75x was
+> measured on **composite** proofs (no lift/join) on an M4 Max; do not quote it for hazync (see
+> [What this is worth here](#what-this-is-worth-here)). Numbers from other chips: run
+> `prover/macos-validate.sh` and quote its output.
 
 ---
 
 ## Quick start
 
 ```bash
-# 0. Full Xcode is required — Command Line Tools are not enough. See "Why full Xcode" below.
-xcrun --sdk macosx --find metal
+# 0. Full Xcode is required — Command Line Tools are not enough (see "Why full Xcode" below) —
+#    AND, on Xcode 26+, the Metal Toolchain is a separate download: `xcrun --find metal` succeeds
+#    while compilation still fails with "missing Metal Toolchain" until this has run once:
+xcodebuild -downloadComponent MetalToolchain
+echo 'kernel void k(){}' | xcrun --sdk macosx metal -x metal -c -o /dev/null -   # must exit 0
 
 # 1. The canonical guest, built in the reproducible container (Docker Desktop).
 ./scripts/macos-canonical-guest.sh
@@ -39,6 +46,12 @@ cd prover && cargo build --release
 
 Keep `HAZYNC_GUEST_ELF` exported for **every** subsequent `cargo build` in this checkout. Unset, the
 build silently reverts to compiling a guest natively — and that guest is not the canonical one.
+
+Two more traps, both observed on a real setup: build **from inside `prover/`** — the Metal-lane
+`[patch]` lives in `prover/.cargo/config.toml` and cargo reads config from the current directory,
+so a root-level `cargo build --manifest-path prover/Cargo.toml` silently misses it. And if Homebrew
+rust is installed, it shadows rustup in PATH and ignores `rust-toolchain.toml`; prefix
+`PATH="$HOME/.cargo/bin:$PATH"` if `cargo --version` says `(Homebrew)`.
 
 ---
 
@@ -171,28 +184,45 @@ So Amdahl applies. If the rv32im segment work is fraction *f* of a succinct proo
 |---|---|
 | 0.9 | 1.60x |
 | 0.8 | 1.50x |
+| **0.759 (measured)** | **1.47x ceiling — 1.42x realized** |
 | 0.7 | 1.41x |
 | 0.6 | 1.34x |
 | 0.5 | 1.27x |
 
-*f* is **unmeasured**. `prover/macos-validate.sh` step 4 measures it directly, by proving the same
-range with composite and succinct opts and taking the difference (`HAZYNC_PROVE_COMPOSITE=1`;
-risc0 3.0.5 has no tracing spans on lift/join to read it off instead).
+*f* is now **measured**: `prover/macos-validate.sh` step 4 proves the same range with composite and
+succinct opts and takes the difference (`HAZYNC_PROVE_COMPOSITE=1`; risc0 3.0.5 has no tracing spans
+on lift/join to read it off instead). On an Apple M4 (base, 10 cores, 32 GB), block-170 range:
+composite 574.0 s vs succinct 755.8 s → ***f* = 0.759**, recursion share 0.241. The realized A/B on
+the full succinct path is **1.42x** (CPU lane 1075.3 s, Metal lane 756.6 s), just under the 1.47x
+ceiling — i.e. the Metal lane delivers essentially all of what Amdahl leaves it. The implied
+segment-only speedup is ~1.56x, at the low end of upstream's 1.64–1.75x M4 Max range, consistent
+with upstream's own warning that the gain *"falls toward 1x as a guest gets more circuit-heavy"* —
+hazync's guest is far more circuit-heavy than any of their seven workloads.
 
-Two further reasons to expect the low end: hazync's guest is far more circuit-heavy than any of the
-seven benchmarked workloads, and upstream states the speedup *"falls toward 1x as a guest gets more
-circuit-heavy"*. Their closest analogue is `ecdsa` at 1.724x — but that is `R0_ECDSA_SIGS=1`, not a
-451-input block.
+One genuine upside, confirmed here: peak RSS is consistently **lower** on the Metal lane
+(measured: 5.85 GiB vs 9.24 GiB on the same succinct `prove-range`; upstream saw 8.2 GB vs 13.6 GB
+on `hash`). Unified-memory buffers displace CPU allocations rather than adding to them. That
+matters, because on a Mac the GPU working set comes out of system RAM — there is no separate 42 GB
+of VRAM like the H100 run had.
 
-One genuine upside: peak RSS was consistently **lower** on the Metal lane (8.2 GB vs 13.6 GB on
-`hash`). Unified-memory buffers displace CPU allocations rather than adding to them. That matters,
-because on a Mac the GPU working set comes out of system RAM — there is no separate 42 GB of VRAM
-like the H100 run had.
+One operational trap for anyone re-measuring: an unattended Mac idle-sleeps in ~15-minute cycles
+and wall-clock timings then measure the nap schedule (observed: the same Metal prove 613 s awake,
+4190 s overnight). `macos-validate.sh` now re-execs itself under `caffeinate -ims`; do the same for
+any manual timing run.
 
 ### Where the real win would be
 
 Folds. `prover/evidence/extend_spine_1_3.txt` puts a CPU fold at 100–190 s against ~2 s on an L40S,
-and folds are pure recursion-circuit work. risc0 3.0.5 already ships
+and the M4 measurement lands in the same band: **157.8 s** for `fold-range [170..171]` (peak RSS
+5.01 GiB), pure recursion-circuit work the hybrid lane does not touch.
+
+**Is Phase 2 (recursion on Metal) required?** Measured verdict: **worthwhile, not mandatory.** The
+fold does not dominate — 157.8 s per merge against 756.6 s per block prove — and the in-prove
+recursion share is 0.241, so the un-accelerated recursion work is roughly a third of a Mac
+prover's total wall-clock, not most of it. Phase 2 is the single biggest remaining lever on this
+platform (it bounds any further gain: perfect recursion acceleration would take the 1.42x toward
+~1.9x end-to-end including folds), but the lane as shipped is already a usable improvement without
+it. risc0 3.0.5 already ships
 `risc0-circuit-recursion/src/prove/hal/metal.rs` (208 lines) and two working `.metal` kernels; the
 only hole is `eval_check.metal`, a **43-line stub with an empty `poly_fp` body** (1,358 bytes, against
 412,418 upstream). Applying the same hybrid trick there — CPU `poly_fp` over the shared buffer — is

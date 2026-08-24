@@ -13,6 +13,9 @@ methods = { path = "../methods" }
 # CUDA host could: `cuda = ["prove", ...]` pulls it in, so the GPU path had a linked-in prover and the
 # "No GPU still works" path had a missing dependency and an OS errno.
 risc0-zkvm = { version = "=3.0.5", features = ["prove"] }
+# Direct dep only for `prove::metal_lane_selected()` — the patched crate's single source of truth
+# for which proving lane Apple Silicon actually runs. Already in the graph via risc0-zkvm/prove.
+risc0-circuit-rv32im = { version = "=4.0.5", features = ["prove"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde = { version = "1.0", features = ["derive"] }
 bitcoin = "0.32"

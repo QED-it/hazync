@@ -1145,34 +1145,56 @@ struct InCtx { roots: Vec<Option<[u8; 32]>>, leaves: u64, nbits: u32, time: u32,
 
 // Cheap bridge pass: fold blocks 1..n (exclusive) advancing the accumulator + difficulty/MTP context,
 // returning the forest + the chain context just BEFORE block n. No proving — pure host replay.
-fn bridge_pass(dir: &str, n: u32) -> (Forest, InCtx) {
+/// Advance a CARRIED (cumulative) coinbase SMT over one block's witness: pre-block root + the guest
+/// witness, sequenced exactly like the archive-node bridge's own block loop. `fold-range` asserts
+/// `l.out_smt_root == rr.in_smt_root` at every seam (#54), and that only holds when adjacent ranges
+/// are proven against ONE tree carried across blocks. The standalone per-block tree
+/// `build_block_carried` puts in the witness satisfies the block's own BIP30 check but can never
+/// satisfy the seam — the bridge overwrites it for its bundles, and range provers replaying a
+/// witness dir must do the same.
+fn smt_carry(smt: &mut Smt, w: &BlockWitness) -> ([u8; 32], SmtBlockWitness) {
+    let cb: Transaction = deserialize(&w.coinbase_tx).expect("witness coinbase_tx");
+    let root_in = smt.root();
+    let sw = smt_advance(smt, cb.compute_txid().to_byte_array(), cb_spendable_outputs(&cb),
+        &cb_spends_from(&w.inputs, &w.txs), w.height == 91842 || w.height == 91880);
+    (root_in, sw)
+}
+
+fn bridge_pass(dir: &str, n: u32) -> (Forest, Smt, InCtx) {
     let mut forest = Forest::new();
+    let mut smt = Smt::new();
     let (mut nbits, mut time, mut epoch_start) = (GENESIS_BITS, GENESIS_TIME, GENESIS_TIME);
     let mut recent = vec![GENESIS_TIME];
     let mut block_mtp: Vec<u32> = vec![GENESIS_TIME];
     for h in 1..n {
         let j = read_block_json(dir, h);
         push_mtp(&j, &mut recent, &mut block_mtp); // advances the MTP window + block_mtp[h] BEFORE build
-        let _ = build_block_carried(&mut forest, &j, &block_mtp); // advances the forest (spends + outputs)
+        let w = build_block_carried(&mut forest, &j, &block_mtp); // advances the forest (spends + outputs)
+        let _ = smt_carry(&mut smt, &w); // advances the carried coinbase SMT (see smt_carry)
         let bt = j["time"].as_u64().unwrap() as u32;
         nbits = j["bits"].as_u64().unwrap() as u32;
         time = bt;
         if h % 2016 == 0 { epoch_start = bt; }
     }
     let s = wire_stump(&forest);
-    (forest, InCtx { roots: s.roots, leaves: s.num_leaves, nbits, time, epoch_start, recent, block_mtp })
+    (forest, smt, InCtx { roots: s.roots, leaves: s.num_leaves, nbits, time, epoch_start, recent, block_mtp })
 }
 
 // `prove-range <n>`: prove block n as a self-contained range [n..n] → range_<n>.bin (parallelisable).
 fn prove_range_cmd(n: u32) {
     use std::time::Instant;
     let dir = std::env::var("HAZYNC_WITNESS_DIR").expect("set HAZYNC_WITNESS_DIR");
-    let (mut forest, ctx) = bridge_pass(&dir, n);
+    let (mut forest, mut smt, ctx) = bridge_pass(&dir, n);
     let jn = read_block_json(&dir, n);
     let mut block_mtp = ctx.block_mtp.clone();
     let mut win = ctx.recent.clone();
     push_mtp(&jn, &mut win, &mut block_mtp); // block_mtp[n]
-    let w = build_block_carried(&mut forest, &jn, &block_mtp);
+    let mut w = build_block_carried(&mut forest, &jn, &block_mtp);
+    // Overwrite the standalone per-block SMT with the carried one, exactly as the bridge does for
+    // its bundles — otherwise adjacent range receipts can never fold (seam assert #54).
+    let (smt_root_in, smt_witness) = smt_carry(&mut smt, &w);
+    w.in_smt_root = smt_root_in;
+    w.smt = smt_witness;
     let in_tip_hash = arr(rev(hx(jn["prev"].as_str().unwrap())));
     let mut b = ExecutorEnv::builder();
     b.segment_limit_po2(seg_po2());
@@ -3125,6 +3147,22 @@ fn main() {
             eprintln!("      HAZYNC_SEG_PO2={} <the same command again>", po2.saturating_sub(1));
         }
     }));
+
+    // Announce which proving lane this run will use. On Apple Silicon the Metal hybrid lane selects
+    // itself at runtime (patches/0003), and a silent fallback to CPU would make an A/B measurement
+    // compare the CPU lane against itself — so the lane is stated unconditionally, from the patched
+    // crate's own `metal_lane_selected()` rather than re-derived. prover/macos-validate.sh step 3
+    // greps for exactly these strings.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        if risc0_circuit_rv32im::prove::metal_lane_selected() {
+            eprintln!("hazync lane: METAL-HYBRID (generic STARK ops on the Apple GPU; circuit kernels + recursion on CPU)");
+        } else if std::env::var("R0_DISABLE_METAL").is_ok_and(|v| v != "0" && !v.is_empty()) {
+            eprintln!("hazync lane: CPU (R0_DISABLE_METAL is set)");
+        } else {
+            eprintln!("hazync lane: CPU (no Tier-2 Metal GPU available)");
+        }
+    }
 
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "prove-chain-bad") { prove_chain_bad(); return; }

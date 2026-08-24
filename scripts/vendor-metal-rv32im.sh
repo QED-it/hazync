@@ -55,20 +55,30 @@ fi
 # ── the lockfile cross-check ──────────────────────────────────────────────────────────────────────
 # The constant above is a convenience; prover/Cargo.lock is the authority. Disagreement means someone
 # bumped the dependency without regenerating the patch, which is exactly the silent-drift case.
-LOCK_SHA=$(python3 - "$ROOT/prover/Cargo.lock" <<'PY'
+#
+# Two lockfile states are legitimate:
+#   1. pristine — the entry carries a crates.io checksum, which must equal CRATE_SHA256;
+#   2. already vendored — after any `cargo build`, cargo records the [patch] (path source), which
+#      DROPS the checksum line. The version pin is still asserted; the bytes were verified when the
+#      vendor tree was created, and --check verifies the tree itself below.
+# Without case 2, --check could never pass after the first build.
+LOCK_STATE=$(python3 - "$ROOT/prover/Cargo.lock" <<'PY'
 import re, sys
 txt = open(sys.argv[1]).read()
 for pkg in txt.split('[[package]]'):
     if 'name = "risc0-circuit-rv32im"' in pkg and 'version = "4.0.5"' in pkg:
         m = re.search(r'checksum = "([0-9a-f]{64})"', pkg)
-        if m:
-            print(m.group(1)); break
+        print(m.group(1) if m else "patched"); break
 PY
 )
-[ -n "$LOCK_SHA" ] || die "prover/Cargo.lock does not pin risc0-circuit-rv32im 4.0.5 — this patch is for that exact version"
-[ "$LOCK_SHA" = "$CRATE_SHA256" ] || die "checksum drift: Cargo.lock says $LOCK_SHA, this script expects $CRATE_SHA256
+[ -n "$LOCK_STATE" ] || die "prover/Cargo.lock does not pin risc0-circuit-rv32im 4.0.5 — this patch is for that exact version"
+if [ "$LOCK_STATE" = patched ]; then
+    note "lockfile pins $CRATE $VER via the vendored patch (no checksum — expected after a build)"
+else
+    [ "$LOCK_STATE" = "$CRATE_SHA256" ] || die "checksum drift: Cargo.lock says $LOCK_STATE, this script expects $CRATE_SHA256
        The dependency moved. Re-derive the patch (see patches/0003 header) before vendoring."
-note "lockfile pins $CRATE $VER @ $LOCK_SHA — matches"
+    note "lockfile pins $CRATE $VER @ $LOCK_STATE — matches"
+fi
 
 # ── check mode ────────────────────────────────────────────────────────────────────────────────────
 if [ "$MODE" = --check ]; then

@@ -25,6 +25,15 @@
 # first failure as a bug in this script before treating it as a bug in the lane.
 set -uo pipefail
 
+# A proving run on an unattended Mac WILL be interrupted by idle sleep, and the wall-clock timings
+# then measure the nap schedule, not the prover (observed on an M4: the same Metal prove-range took
+# 613s with the machine in use and 4190s overnight, with pmset logging a sleep every ~15 min).
+# Hold a sleep assertion for the whole run by re-execing under caffeinate once.
+if [ -z "${HZ_CAFFEINATED:-}" ] && command -v caffeinate >/dev/null 2>&1; then
+    export HZ_CAFFEINATED=1
+    exec caffeinate -ims "$0" "$@"
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROVER="$ROOT/prover"
 HOST="$PROVER/target/release/host"
@@ -50,17 +59,22 @@ skip() { SKIP=$((SKIP+1)); say "  SKIP  $*"; }
 hdr()  { say ""; say "=== $* ==="; }
 
 # Wall-clock a command; echo seconds to stdout, log to a file. Uses python for sub-second precision
-# because `time` formatting differs across shells and macOS `date` has no %N.
+# because `time` formatting differs across shells and macOS `date` has no %N. Runs under
+# /usr/bin/time -l so the log also carries peak RSS — on unified memory the GPU working set comes
+# out of system RAM, so this is what sets the minimum-spec row.
 timeit() {
     local log=$1; shift
     local t0 t1
     t0=$(python3 -c 'import time;print(time.time())')
-    "$@" >"$log" 2>&1
+    /usr/bin/time -l "$@" >"$log" 2>&1
     local rc=$?
     t1=$(python3 -c 'import time;print(time.time())')
     python3 -c "print(f'{$t1-$t0:.1f}')"
     return $rc
 }
+
+# Peak RSS (GiB) from a timeit log — the `/usr/bin/time -l` rusage block.
+rss() { awk '/maximum resident set size/{printf "%.2f GiB", $1/1073741824}' "$1"; }
 
 {
     echo "### hazync — Apple Silicon Metal lane validation"
@@ -77,11 +91,16 @@ hdr "0. environment"
 [ "$(uname -m)" = arm64 ]  || { bad "not Apple Silicon (uname -m = $(uname -m))"; exit 1; }
 ok "macOS on arm64"
 
-if xcrun --sdk macosx --find metal >/dev/null 2>&1; then
-    ok "xcrun metal present ($(xcrun --sdk macosx --find metal))"
+# `--find metal` is NOT enough: Xcode 26 ships a stub that fails with "cannot execute tool 'metal'
+# due to missing Metal Toolchain" until `xcodebuild -downloadComponent MetalToolchain` has run.
+# So actually compile something.
+if echo 'kernel void k(){}' | xcrun --sdk macosx metal -x metal -c -o /dev/null - >/dev/null 2>&1; then
+    ok "metal compiler works ($(xcrun --sdk macosx --find metal))"
 else
-    bad "xcrun metal NOT found — full Xcode is required, Command Line Tools are not enough.
-        risc0-sys 1.5.0 builds its Metal kernels unconditionally on macOS and PANICS without it,
+    bad "the metal compiler cannot compile — full Xcode is required (Command Line Tools are not
+        enough), and on Xcode 26+ the Metal Toolchain is a separate download:
+            xcodebuild -downloadComponent MetalToolchain
+        risc0-sys builds its Metal kernels unconditionally on macOS and PANICS without it,
         so this blocks even a CPU-only build. See docs/MACOS.md."
     exit 1
 fi
@@ -123,7 +142,11 @@ if "$HOST" adversarial >/tmp/hz-adv.log 2>&1; then ok "adversarial suite — eve
 # quietly fell back to CPU looks identical to one that never had a GPU, and would make step 4 compare
 # the CPU lane against itself.
 hdr "3. lane probe"
-LANEPROBE=$(HAZYNC_BLOCK="$PROVER/block_130000.json" "$HOST" check-full 2>&1 | grep -iE 'metal|hybrid|fall(ing|s)? back|R0_DISABLE_METAL' | head -5)
+# The host prints `hazync lane: …` on stderr at startup (from the patched crate's own
+# metal_lane_selected()). Grep for that banner EXACTLY: looser patterns like `metal.*hybrid` match
+# the crate's fallback warning ("risc0-metal-hybrid: … falling back …") and would report a CPU
+# fallback as an engaged GPU lane.
+LANEPROBE=$(HAZYNC_BLOCK="$PROVER/block_130000.json" "$HOST" check-full 2>&1 | grep -E '^hazync lane:|fall(ing|s)? back' | head -5)
 if [ -n "$LANEPROBE" ]; then say "$LANEPROBE"; fi
 # Definitive check: prove something tiny and look for the lane banner.
 if [ "$QUICK" = 1 ]; then
@@ -131,10 +154,10 @@ if [ "$QUICK" = 1 ]; then
 else
     LANE_LOG=/tmp/hz-lane.log
     HAZYNC_BLOCK="$PROVER/block_130000.json" "$HOST" prove-full >"$LANE_LOG" 2>&1
-    if grep -qiE 'metal.*(lane|hybrid)|hybrid.*metal' "$LANE_LOG"; then
+    if grep -q '^hazync lane: METAL-HYBRID' "$LANE_LOG"; then
         ok "Metal hybrid lane engaged"
-    elif grep -qiE 'fall(ing|s)? back|disabled' "$LANE_LOG"; then
-        bad "fell back to the CPU lane — $(grep -iE 'fall(ing|s)? back|disabled' "$LANE_LOG" | head -1)"
+    elif grep -q '^hazync lane: CPU' "$LANE_LOG"; then
+        bad "fell back to the CPU lane — $(grep '^hazync lane: CPU' "$LANE_LOG" | head -1)"
     else
         skip "could not confirm the lane from stderr; check $LANE_LOG by hand before trusting step 4"
     fi
@@ -159,10 +182,12 @@ if [ -z "$HAZYNC_WITNESS_DIR" ]; then
 else
     BLK="${HZ_RANGE_BLOCK:-170}"
     T_COMP=$(HAZYNC_PROVE_COMPOSITE=1 timeit /tmp/hz-comp.log "$HOST" prove-range "$BLK")
-    say "  composite (segments only)     ${T_COMP}s"
+    say "  composite (segments only)     ${T_COMP}s   peak RSS $(rss /tmp/hz-comp.log)"
     T_SUCC=$(timeit /tmp/hz-succ.log "$HOST" prove-range "$BLK")
-    say "  succinct  (+ lift/join)       ${T_SUCC}s"
-    python3 - "$T_COMP" "$T_SUCC" 2>/dev/null | tee -a "$EVID" <<'PY'
+    say "  succinct  (+ lift/join)       ${T_SUCC}s   peak RSS $(rss /tmp/hz-succ.log)"
+    # NB: the heredoc must attach to python3, not to the last command of the pipeline — attached to
+    # `tee`, tee copies the SOURCE TEXT into the evidence and python3 reads an empty stdin.
+    python3 - "$T_COMP" "$T_SUCC" <<'PY' 2>/dev/null | tee -a "$EVID"
 import sys
 c, s = float(sys.argv[1]), float(sys.argv[2])
 if s <= 0 or c <= 0: sys.exit(0)
@@ -182,9 +207,9 @@ elif [ "$AB" = 0 ]; then
 else
     BLK="${HZ_RANGE_BLOCK:-170}"
     T_CPU=$(R0_DISABLE_METAL=1 HAZYNC_OUT=/tmp/range_cpu.bin timeit /tmp/hz-ab-cpu.log "$HOST" prove-range "$BLK")
-    say "  CPU lane   ${T_CPU}s   (R0_DISABLE_METAL=1)"
+    say "  CPU lane   ${T_CPU}s   peak RSS $(rss /tmp/hz-ab-cpu.log)   (R0_DISABLE_METAL=1)"
     T_MTL=$(HAZYNC_OUT=/tmp/range_metal.bin timeit /tmp/hz-ab-metal.log "$HOST" prove-range "$BLK")
-    say "  Metal lane ${T_MTL}s"
+    say "  Metal lane ${T_MTL}s   peak RSS $(rss /tmp/hz-ab-metal.log)"
     python3 -c "
 c,m=float('$T_CPU'),float('$T_MTL')
 print(f'  speedup                     = {c/m:.3f}x' if m>0 else '')
@@ -227,7 +252,7 @@ print(f'  speedup                     = {c/m:.3f}x' if m>0 else '')
     B2=$((BLK+1))
     if HAZYNC_OUT=/tmp/range_b.bin "$HOST" prove-range "$B2" >/tmp/hz-r2.log 2>&1; then
         T_FOLD=$(timeit /tmp/hz-fold.log "$HOST" fold-range /tmp/range_metal.bin /tmp/range_b.bin /tmp/folded.bin)
-        say "  fold [$BLK..$B2]  ${T_FOLD}s"
+        say "  fold [$BLK..$B2]  ${T_FOLD}s   peak RSS $(rss /tmp/hz-fold.log)"
         if "$HOST" verify-any /tmp/folded.bin >/dev/null 2>&1; then ok "folded receipt verifies"; else bad "folded receipt REJECTED"; fi
         say "  This is the number Phase 2 of docs/MACOS.md would improve. It is pure recursion-circuit"
         say "  work and the hybrid lane does not touch it."

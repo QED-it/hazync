@@ -1,0 +1,71 @@
+### hazync — Apple Silicon Metal lane validation
+### 2026-08-24T10:25:23Z  chip=Apple-M4
+### macOS 26.5.2 (25F84)
+### RAM 32 GiB · cores 10
+### repo 2fd244b (dirty)
+
+=== 0. environment ===
+  PASS  macOS on arm64
+  PASS  metal compiler works (/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v17.6.109.0.yYA9fX/Metal.xctoolchain/usr/bin/metal)
+  PASS  vendored patched risc0-circuit-rv32im present
+
+=== 1. guest image id (fatal if wrong) ===
+  canonical b62d2a604f1d6504f9a70eb6a1acab2d64f1d6e356f4c9a6f28c271ac360318a
+  this host b62d2a604f1d6504f9a70eb6a1acab2d64f1d6e356f4c9a6f28c271ac360318a
+  PASS  METHOD_ID is canonical
+
+=== 2. consensus correctness (execute mode — no GPU, no proving) ===
+  PASS  regress
+  PASS  adversarial suite — every known hole REJECTED
+
+=== 3. lane probe ===
+hazync lane: METAL-HYBRID (generic STARK ops on the Apple GPU; circuit kernels + recursion on CPU)
+  PASS  Metal hybrid lane engaged
+
+=== 4. recursion share of a succinct proof (Amdahl ceiling) ===
+  composite (segments only)     574.0s   peak RSS 5.57 GiB
+  succinct  (+ lift/join)       755.8s   peak RSS 6.14 GiB
+  rv32im share f              = 0.759   (recursion share = 0.241)
+  Amdahl ceiling at 1.72x on f  = 1.47x end-to-end
+
+=== 5. A/B — succinct prove-range, CPU lane vs Metal lane ===
+  CPU lane   1075.3s   peak RSS 9.24 GiB   (R0_DISABLE_METAL=1)
+  Metal lane 756.6s   peak RSS 5.85 GiB
+  speedup                     = 1.421x
+  NOTE: this is the honest end-to-end number for hazync. Upstream's 1.64-1.75x was measured
+        on composite proofs (ProverOpts::default()) with no lift/join at all.
+
+=== 6. receipt verification ===
+  PASS  verify-any accepts the Metal-lane receipt
+  SKIP  verify-range needs a genesis-anchored range; block 170 is not one
+  PASS  released x86_64 verifier accepts the Metal-lane receipt
+
+=== 7. fold-range (recursion — NOT accelerated by this patch) ===
+  fold [170..171]  157.8s   peak RSS 5.01 GiB
+  PASS  folded receipt verifies
+  This is the number Phase 2 of docs/MACOS.md would improve. It is pure recursion-circuit
+  work and the hybrid lane does not touch it.
+
+=== summary ===
+  pass 10  fail 0  skip 1
+  evidence: /Users/jon/src/qedit/hazync/prover/evidence/macos_Apple-M4_20260824T102523Z.txt
+
+  Report the A/B speedup from step 5 — NOT upstream's 1.72x — as this PR's number.
+
+=== addendum — checks the validator does not run (same host, same build, 2026-08-24) ===
+  PASS  prove-snark on aarch64: STARK -> Groth16 wrap of block 170 in 920.7s, receipt VERIFIED,
+        ~2033 bytes. Peak RSS 6.22 GiB (x86 reference was ~825s / ~9.7 GB — the Mac is close on
+        time and lower on memory).
+  NOTE  adversarial-under-Metal: not runnable BY CONSTRUCTION — every adversarial case panics in
+        guest EXECUTION, before any proving starts, so no adversarial input ever reaches the GPU.
+        The Metal lane's soundness surface is covered instead by: prove-full 130000, prove-range
+        170/171, and fold [170..171] all proved ON the Metal lane and verified — locally, under
+        verify-any, and by the x86_64-linux host (canonical guest) under Docker.
+  NOTE  timing validity: this run was held awake by caffeinate (now built into macos-validate.sh);
+        pmset -g log shows zero sleep events in the run window. Two earlier runs on this machine
+        were discarded because overnight idle-sleep inflated wall clocks (same Metal prove: 613s
+        awake vs 4190s asleep) — treat any un-caffeinated Mac timing as suspect.
+  NOTE  x86_64 cross-check binary: the RELEASED v0.18.5 verifier embeds the superseded guest id
+        4722cec8… and rejects every b62d2a60… proof by construction; the cross-check above uses
+        the reproducible container's own x86_64-linux host (image `hazync-repro`, canonical guest)
+        via docker run --platform linux/amd64.
