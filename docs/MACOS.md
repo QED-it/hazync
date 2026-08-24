@@ -136,6 +136,11 @@ The irony is worth naming: folding is pure recursion-circuit work, which is exac
 `patches/0003` does **not** accelerate. So a Mac is relatively good at the job the Metal lane does
 nothing for. That is an argument for Phase 2, not against folding.
 
+Leave `HAZYNC_FOLD_CONCURRENCY` at its default of 1. The "two workers" advice above is about
+overlapping host work with GPU work; fold concurrency is different — it stacks GPU *peaks*, and on
+unified memory those peaks come out of the same RAM the rest of the system is using. On a 46 GB L40S,
+K=4 OOM'd at 40 GB. A 32 GB Mac has less headroom than that, not more.
+
 ---
 
 ## Problem 1: the guest image id
