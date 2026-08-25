@@ -32,8 +32,19 @@ echo "hazync — join the party from macOS"
 echo
 
 # ── 1. the machine ────────────────────────────────────────────────────────────────────────────────
-[ "$(uname -s)" = Darwin ] || die "not macOS"
-[ "$(uname -m)" = arm64 ]  || die "not Apple Silicon"
+# The likeliest way to see this is not "wrong computer" — it is a shell that only LOOKS local. An
+# agent sandbox, a Linux container with the repo bind-mounted, `docker run -v $PWD`, or ssh to a
+# build box all put a Linux kernel under a checkout whose path is /Users/you/... . The path proves
+# nothing about the kernel, so say so rather than just reporting the uname.
+[ "$(uname -s)" = Darwin ] || die "this is not macOS — \`uname -s\` says $(uname -s).
+   Proving on the GPU needs the real machine. A checkout under /Users/... is not enough: a Linux
+   container with this directory mounted, an agent sandbox, or an ssh session to a build box all
+   look like this. Open a Terminal ON the Mac and run it there:
+       cd $ROOT && ./scripts/macos-join-party.sh <yourname>"
+[ "$(uname -m)" = arm64 ]  || die "not Apple Silicon — \`uname -m\` says $(uname -m).
+   If this is an Intel Mac, there is no Metal hybrid lane for it (patches/0003 is gated on
+   macos+aarch64) and no prebuilt prover. If it is an arm64 Mac reporting x86_64, you are under
+   Rosetta — start a native shell: arch -arm64 zsh"
 ok "macOS on arm64"
 
 # ── 2. the prover ─────────────────────────────────────────────────────────────────────────────────

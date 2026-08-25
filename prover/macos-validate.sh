@@ -87,8 +87,14 @@ cat "$EVID"
 
 # ── 0. environment ────────────────────────────────────────────────────────────────────────────────
 hdr "0. environment"
-[ "$(uname -s)" = Darwin ] || { bad "not macOS"; exit 1; }
-[ "$(uname -m)" = arm64 ]  || { bad "not Apple Silicon (uname -m = $(uname -m))"; exit 1; }
+# A checkout at /Users/... does not mean a Darwin kernel underneath it. An agent sandbox, a Linux
+# container with this directory bind-mounted, or ssh to a build box all present exactly this. Name
+# that case, because "not macOS" on a Mac-looking path reads as a broken script.
+[ "$(uname -s)" = Darwin ] || { bad "not macOS — \`uname -s\` says $(uname -s). If this path looks
+        like a Mac, the shell is not one: an agent sandbox, a Linux container with this directory
+        mounted, or an ssh session all look like this. Run it in a Terminal ON the Mac."; exit 1; }
+[ "$(uname -m)" = arm64 ]  || { bad "not Apple Silicon — \`uname -m\` says $(uname -m). On an arm64
+        Mac this means a Rosetta shell; start a native one with: arch -arm64 zsh"; exit 1; }
 ok "macOS on arm64"
 
 # `--find metal` is NOT enough: Xcode 26 ships a stub that fails with "cannot execute tool 'metal'
