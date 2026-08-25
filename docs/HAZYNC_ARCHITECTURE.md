@@ -626,6 +626,77 @@ only *depth* is sequential. log₂(140) ≈ 8 levels × ~10–20s ≈ **~2–3 m
 flat. Combined with FIX A (each node verifies two O(1) receipts), the aggregation layer becomes a
 rounding error. This is §2.4's "balanced binary tree over ranges" at the block level.
 
+### 2a. BUILT AND MEASURED (2026-08-23) — and the level below the one this section describes
+
+Sections 1 and 2 reason about folding *block* proofs. The binding constraint turned out to be one
+level down: folding the **segments** of a single block prove. risc0 splits a prove into segments,
+lifts each to a succinct receipt, and joins them; that join was a chain of N sequential steps, and it
+is the larger half of a block prove, not a rounding error.
+
+Two changes, both in `vendor/risc0-zkvm`:
+
+- The linear fold is now a **balanced join tree** of depth `log2(N)`. For 1,684 segments that is
+  eleven levels and 1,683 joins, odd receipts carried in position.
+- Each tree level is **published as work over a push transport**, so joins run on the same worker
+  pool as the segments. The previous pull worker cost three SSH round trips per segment, which is
+  why a remote worker ran at half the speed of a local one on identical hardware.
+
+Measured, two matched L40S:
+
+| term | 1 card | 2 cards | speedup |
+|---|---|---|---|
+| segment proving | 862.6 s | 410.9 s | 2.10x |
+| assembly | 409.7 s | 211.5 s | 1.94x |
+| total | 1279.1 s | 629.3 s | 2.03x |
+
+Both runs produced a verifying receipt with a matching journal digest.
+
+⚠ **One correction to §2 above.** A tree does convert the fold from sequential to parallelisable, as
+that section says, but the "aggregation layer becomes a rounding error" framing is too strong: the
+speedup is bounded by Amdahl, not by depth.
+
+### 2b. THE AGGREGATE DISTRIBUTES TOO (2026-08-24, #153)
+
+The measurement above was taken on a **chunk**. The block-level aggregate could not be distributed at
+all until now: `seg-serve` wrote mode 4 unconditionally and never added the chunk receipts as
+assumptions, and `resolve` ran wherever `assemble_from_joined` was called. Both are fixed.
+
+- `seg-serve` takes `HAZYNC_AGG=1` and builds the mode-5 environment. Downstream is unchanged,
+  because an aggregate session produces ordinary segments like any other.
+- Resolves go out as work under a third job tag, discharged on a worker.
+
+Gated on digest equality against the in-process aggregate, block 130000, on CPU:
+
+| partition | in-process | pushed | resolves on worker |
+|---|---|---|---|
+| 2 chunks | `09f4e49c…` | `09f4e49c…` | 2/2 |
+| 4 chunks | `09f4e49c…` | `09f4e49c…` | 4/4 |
+
+Both partitions produce the same digest, so **a block's proof does not depend on how the block was
+chunked**. That had not been shown before.
+
+### MEASURED on 3x L40S (2026-08-24) — the aggregate scales 2.78x
+
+Block 962000, 16 chunks, po2 22, same rig throughout:
+
+| | in-process | 1 worker | 2 workers | 3 workers |
+|---|---|---|---|---|
+| segment proving | — | 1448.2 s | 760.1 s | **506.6 s** |
+| assembly | — | 96.1 s | 51.7 s | **36.0 s** |
+| **total** | 1541.3 s | 1565.5 s | 833.3 s | **563.6 s** |
+| digest | ref | OK | OK | **OK** |
+
+Whole block, 1 card vs 3: **292 min → 100 min, 2.92x** against a 3.0x ceiling. Before the aggregate
+divided it was 2.51x, and the gap widened with every card added.
+
+⚠ **Two earlier figures here were wrong and are withdrawn.** The ~221 s undivided term and the
+resulting ~45-vs-~30 card counts came from estimating sixteen assumption resolutions at ~175 s.
+Measured: **4.7 s for all sixteen** — about 37x out, because resolves are recursion proofs and
+recursion is far cheaper per cycle on GPU than segment proving. Distributing `resolve` was never
+where the win was; the win is that a mode-5 aggregate can be served at all.
+
+See `docs/SEGMENT_DISTRIBUTION.md`.
+
 ### 3. Chain-level fold — the 100-day sequential floor (load-bearing for the Bitcoin costing)
 The block→chain fold is **~10s of irreducibly-sequential recursion per block**.
 - **Tip-following:** nothing (10s / 600s interval).
