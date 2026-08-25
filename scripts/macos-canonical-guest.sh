@@ -53,7 +53,17 @@ elif command -v gh >/dev/null && gh auth token >/dev/null 2>&1; then
 fi
 
 echo "building $IMAGE for $PLATFORM (first run is slow; later runs hit the layer cache)"
-docker build --platform "$PLATFORM" "${secret_args[@]}" -t "$IMAGE" -f "$ROOT/reproduce/Dockerfile" "$ROOT"
+# Build from `git archive HEAD` — the COMMITTED tree — never from the working directory. docker's
+# COPY ignores .gitignore, so a directory context sweeps in machine-local files; concretely,
+# ./scripts/vendor-metal-rv32im.sh leaves prover/.cargo/config.toml + prover/vendor/ behind, cargo
+# config applies to every workspace UNDER prover/ including the guest's, and the guest lock contains
+# risc0-circuit-rv32im — so the Metal patch silently redirected a guest dependency inside the
+# container and the "canonical" build produced a WRONG id (observed: 16d3785a… instead of the real
+# one). The tar context has exactly the tracked files, which is also the only tree an id claim can
+# honestly be about.
+git -C "$ROOT" diff --quiet || echo "note: working tree is dirty; the container builds committed HEAD, not your edits"
+git -C "$ROOT" archive --format=tar HEAD | \
+    docker build --platform "$PLATFORM" "${secret_args[@]}" -t "$IMAGE" -f reproduce/Dockerfile -
 
 # The container's own host binary prints the id it embeds. Assert BEFORE extracting: an id mismatch
 # here means the container did not reproduce the canonical guest, and extracting its ELF would just

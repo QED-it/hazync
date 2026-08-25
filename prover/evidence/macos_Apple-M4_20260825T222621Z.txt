@@ -1,0 +1,27 @@
+### hazync — Apple Silicon Metal lane validation
+### 2026-08-25T22:26:21Z  chip=Apple-M4
+### macOS 26.5.2 (25F84)
+### RAM 32 GiB · cores 10
+### repo ce47bf1 (dirty)
+
+=== 0. environment ===
+  PASS  macOS on arm64
+  PASS  metal compiler works (/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v17.6.109.0.yYA9fX/Metal.xctoolchain/usr/bin/metal)
+  PASS  vendored patched risc0-circuit-rv32im present
+
+=== 1. guest image id (fatal if wrong) ===
+  canonical 1d6c3792e5aefec398bfb03e176934f6876f423ec6f54c3d3d8f0c79ce5000c5
+  this host 1d6c3792e5aefec398bfb03e176934f6876f423ec6f54c3d3d8f0c79ce5000c5
+  PASS  METHOD_ID is canonical
+
+=== 2. consensus correctness (execute mode — no GPU, no proving) ===
+  PASS  regress
+  PASS  adversarial suite — every known hole REJECTED
+
+=== 3. lane probe ===
+hazync lane: METAL-HYBRID (generic STARK ops on the Apple GPU; circuit kernels + recursion on CPU)
+  SKIP  lane confirmation needs a prove (omit --quick)
+
+=== summary (--quick) ===
+  pass 6  fail 0  skip 1
+  evidence: /Users/jon/src/qedit/hazync/prover/evidence/macos_Apple-M4_20260825T222621Z.txt
